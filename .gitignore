@@ -1,0 +1,27 @@
+# Build output: `make` regenerates all of it (see Makefile).
+dist/
+build/
+
+# The CRX and hub signing keys. Never commit them, wherever they end up.
+keys/
+*.pem
+
+# The local test hub (`make hub-demo`). The published hub lives in its own
+# repository.
+hub/
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Editors and operating systems
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+*:Zone.Identifier
+
+# Local Claude Code settings
+.claude/settings.local.json

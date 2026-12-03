@@ -1,0 +1,1040 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Scholiast highlighter tests</title>
+<style>body{font:13px/1.5 monospace} .FAIL{color:#b00;font-weight:700} iframe{width:900px;height:220px}</style>
+</head>
+<body>
+<pre id="results">running...</pre>
+<script>
+// Test harness for src/js/shared.js + src/js/highlighter.js.
+//
+// Each "phase" is a fresh iframe (a fresh script realm = a fresh page load)
+// of test/page.html?p=<name>, sharing one in-memory chrome.storage.local stub,
+// so a reload is the same name loaded again with the stored data intact.
+//
+// The production shadow root is closed, and nothing a plain web page can do
+// reaches into one, which is the point. So that these tests can drive the
+// toolbar the way a user would, each phase (except H) wraps attachShadow in
+// its own frame before the script runs and keeps the root it creates. This is
+// the harness's only stand-in for a browser API; scripts/e2e.py drives the
+// real, closed root through DevTools instead.
+
+const SRC = '/src/js/';
+const results = [];
+let failures = 0;
+
+function ok(name, cond, extra) {
+  if (!cond) { failures++; }
+  results.push((cond ? 'PASS ' : 'FAIL ') + name + (cond || extra === undefined ? '' : '  <<< ' + extra));
+}
+
+function eq(name, got, want) {
+  ok(name, got === want, 'got ' + JSON.stringify(got) + ' want ' + JSON.stringify(want));
+}
+
+function tick(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+// ---- chrome.storage.local stub (shared across phases) ----------------------
+
+const store = {};
+const listeners = [];
+let autoOn = false;          // what the background says about auto-restore
+let storageDelay = 0;        // ms before a storage read answers (slow disk)
+function clone(v) { return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); }
+
+function notify(changes) {
+  listeners.slice().forEach((fn) => { try { fn(changes, 'local'); } catch (e) { /* */ } });
+}
+
+function makeChrome() {
+  const api = {
+    runtime: {
+      id: 'test',
+      onMessage: { addListener(fn) { api.runtime.__msg = fn; } },
+      __sent: [],
+      sendMessage(msg) {
+        api.runtime.__sent.push(msg);
+        return Promise.resolve(msg && msg.type === 'sch-auto-state' ? { on: autoOn } : { ok: true });
+      },
+      getManifest() { return { version: '1.0' }; },
+      getURL(p) { return p; }
+    },
+    storage: {
+      local: {
+        get(keys) {
+          const out = {};
+          if (keys === null || keys === undefined) { Object.assign(out, clone(store)); }
+          else if (typeof keys === 'string') { if (keys in store) { out[keys] = clone(store[keys]); } }
+          else if (Array.isArray(keys)) { keys.forEach((k) => { if (k in store) { out[k] = clone(store[k]); } }); }
+          if (storageDelay) { return new Promise((r) => setTimeout(() => r(out), storageDelay)); }
+          return Promise.resolve(out);
+        },
+        set(obj) {
+          const changes = {};
+          Object.keys(obj).forEach((k) => {
+            changes[k] = { oldValue: clone(store[k]), newValue: clone(obj[k]) };
+            store[k] = clone(obj[k]);
+          });
+          notify(changes);
+          return Promise.resolve();
+        },
+        remove(keys) {
+          const list = Array.isArray(keys) ? keys : [keys];
+          const changes = {};
+          list.forEach((k) => { changes[k] = { oldValue: clone(store[k]) }; delete store[k]; });
+          notify(changes);
+          return Promise.resolve();
+        },
+        getBytesInUse() { return Promise.resolve(JSON.stringify(store).length); }
+      },
+      onChanged: { addListener(fn) { listeners.push(fn); } }
+    }
+  };
+  return api;
+}
+
+// ---- phase plumbing -------------------------------------------------------
+
+function loadInto(win, src) {
+  return new Promise((res, rej) => {
+    const s = win.document.createElement('script');
+    s.src = src;
+    s.onload = res;
+    s.onerror = () => rej(new Error('cannot load ' + src));
+    win.document.head.appendChild(s);
+  });
+}
+
+// Select the nth occurrence of a phrase, as a person would before clicking.
+function selectIn(win, doc, needle, nth) {
+  const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+  let count = 0;
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    let i = n.data.indexOf(needle);
+    while (i !== -1) {
+      if (count++ === (nth || 0)) {
+        const r = doc.createRange();
+        r.setStart(n, i);
+        r.setEnd(n, i + needle.length);
+        const sel = win.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(r);
+        return n.parentElement;
+      }
+      i = n.data.indexOf(needle, i + 1);
+    }
+  }
+  return null;
+}
+
+// openEarly: open the toolbar the moment the script has run, as the toolbar
+// button does right after injecting it, before the saved data has loaded. A
+// function runs first, to set up the page (a selection) before that click.
+function pageUrl(name) { return new URL('/test/page.html?p=' + (name || 'article'), location.href).href; }
+function keyOf(name) { return 'page:' + pageUrl(name); }
+
+async function phase(markup, name, keepClosed, openEarly) {
+  const frame = document.createElement('iframe');
+  const loaded = new Promise((resolve) => { frame.onload = resolve; });
+  frame.src = pageUrl(name);
+  document.body.appendChild(frame);
+  await loaded;
+  const win = frame.contentWindow;
+  const doc = frame.contentDocument;
+  const key = keyOf(name);
+  win.chrome = makeChrome();
+  let shadow = null;
+  const attach = win.Element.prototype.attachShadow;
+  if (!keepClosed) {
+    win.Element.prototype.attachShadow = function (init) {
+      shadow = attach.call(this, Object.assign({}, init, { mode: 'open' }));
+      return shadow;
+    };
+  }
+  doc.body.innerHTML = markup;
+  await loadInto(win, SRC + 'shared.js');
+  await loadInto(win, SRC + 'highlighter.js');
+  if (typeof openEarly === 'function') { openEarly(win, doc); }
+  if (openEarly) { win.chrome.runtime.__msg({ type: 'sch-toggle' }, {}, function () {}); }
+  await tick(80);
+  return {
+    frame: frame, win: win, doc: doc, key: key,
+    shadow: function () { return shadow; },
+    open: function () { win.chrome.runtime.__msg({ type: 'sch-toggle' }, {}, function () {}); },
+    marks: function () { return Array.prototype.slice.call(doc.querySelectorAll('mark.sch-hl')); },
+    markText: function (cls) {
+      return this.marks()
+        .filter(function (m) { return !cls || m.classList.contains(cls); })
+        .map(function (m) { return m.textContent; }).join('');
+    },
+    items: function () { return (store[key] && store[key].items) || []; },
+    select: function (needle, nth) { return selectIn(win, doc, needle, nth); },
+    mouseup: function (el) {
+      el.dispatchEvent(new win.MouseEvent('mouseup', { bubbles: true, button: 0 }));
+    },
+    click: function (el) {
+      el.dispatchEvent(new win.MouseEvent('click', { bubbles: true, button: 0 }));
+    },
+    ui: function (sel) { return shadow && shadow.querySelector(sel); },
+    type: function (el, value) {
+      el.value = value;
+      el.dispatchEvent(new win.Event('input', { bubbles: true }));
+    },
+    key: function (el, key) {
+      el.dispatchEvent(new win.KeyboardEvent('keydown', { key: key, bubbles: true, composed: true, cancelable: true }));
+    },
+    // The pointer arriving on an element (buttons: 1 while dragging).
+    hover: function (el, buttons) {
+      const box = el.getBoundingClientRect();
+      el.dispatchEvent(new win.MouseEvent('mouseover', {
+        bubbles: true, buttons: buttons || 0,
+        clientX: box.left + box.width / 2, clientY: box.top + box.height / 2
+      }));
+    },
+    leave: function (el) {
+      el.dispatchEvent(new win.MouseEvent('mouseout', { bubbles: true, relatedTarget: doc.body }));
+    },
+    mark: function (text) {
+      return this.marks().filter(function (m) { return m.textContent === text; })[0];
+    },
+    item: function (text) {
+      return this.items().filter(function (i) { return i.text === text; })[0];
+    },
+    chips: function () {
+      return Array.prototype.map.call(shadow.querySelectorAll('.chip span'), function (c) { return c.textContent; });
+    },
+    suggested: function () {
+      const list = shadow.querySelector('.suggest');
+      return list.hidden ? [] : Array.prototype.map.call(list.children, function (li) {
+        return li.getAttribute('data-tag') + ':' + li.querySelector('small').textContent;
+      });
+    }
+  };
+}
+
+// ---- the tests ------------------------------------------------------------
+
+const ARTICLE =
+  '<h1>Fox news</h1>' +
+  '<p id="a">The quick brown fox jumps over the lazy dog. Nothing else happened.</p>' +
+  '<p id="b">Later that day, the quick brown fox jumps over the lazy dog once more.</p>';
+
+const REFLOWED =
+  '<h1>Fox news</h1>' +
+  '<aside>Subscribe to our newsletter</aside>' +
+  '<p>An introduction that was not there before.</p>' +
+  '<p id="a">The <em>quick</em> <b>brown</b> fox jumps over the lazy dog. Nothing else happened.</p>' +
+  '<p id="b">Later that day, the quick brown fox jumps over the lazy dog once more.</p>';
+
+async function run() {
+  // ---------------------------------------------------------------- phase A
+  const A = await phase(ARTICLE);
+  const beforeText = A.doc.body.textContent;
+  const beforeSize = [A.doc.documentElement.scrollWidth, A.doc.documentElement.scrollHeight].join('x');
+  A.open();
+  await tick(20);
+  const bar = A.shadow().querySelector('.bar');
+  ok('A1 toolbar appears', !!bar && !bar.hidden);
+  eq('A2 five colour slots', A.shadow().querySelectorAll('.bar .sw').length, 5);
+  ok('A3 no save button', !A.shadow().querySelector('[data-act="save"]'));
+
+  A.mouseup(A.select('quick brown fox', 0));
+  await tick(300);
+  eq('A4 selection became a highlight', A.markText(), 'quick brown fox');
+  eq('A5 highlight uses slot 0', A.marks()[0].className.indexOf('sch-c0') >= 0, true);
+  eq('A6 autosaved without a save click', A.items().length, 1);
+  eq('A7 stored text', A.items()[0].text, 'quick brown fox');
+  ok('A8 stored context', A.items()[0].prefix.endsWith('The ') &&
+    A.items()[0].suffix.indexOf(' jumps over') === 0, JSON.stringify(A.items()[0]));
+  eq('A9 selection cleared after highlighting', A.win.getSelection().isCollapsed, true);
+
+  // second colour
+  A.shadow().querySelector('.bar .sw[data-slot="2"]').click();
+  A.mouseup(A.select('once more', 0));
+  await tick(300);
+  eq('A10 two highlights stored', A.items().length, 2);
+  eq('A11 second highlight uses slot 2', A.markText('sch-c2'), 'once more');
+
+  // adjust a colour
+  const pick = A.shadow().querySelector('.pick input');
+  pick.value = '#ff0000';
+  pick.dispatchEvent(new A.win.Event('input', { bubbles: true }));
+  await tick(200);
+  eq('A12 adjusted colour applied to the page',
+    A.doc.documentElement.style.getPropertyValue('--sch-hl-2'), 'rgba(255,0,0,0.42)');
+  eq('A13 adjusted colour stored', store.settings.colors[2], '#ff0000');
+
+  // notes
+  await tick(700);                                   // past the "just added" guard
+  A.click(A.marks()[0]);
+  await tick(50);
+  const area = A.shadow().querySelector('.note textarea');
+  ok('A14 clicking a highlight opens a note editor', !!area && !A.shadow().querySelector('.note').hidden);
+  eq('A15 empty note has no icon', A.doc.querySelectorAll('span.sch-note-flag').length, 0);
+  area.value = 'Check this claim';
+  area.dispatchEvent(new A.win.Event('input', { bubbles: true }));
+  await tick(300);
+  eq('A16 note icon appears once a note has text', A.doc.querySelectorAll('span.sch-note-flag').length, 1);
+  eq('A17 note autosaved', A.items().filter(function (i) { return i.note === 'Check this claim'; }).length, 1);
+  ok('A18 note text is not in the page DOM',
+    A.doc.body.innerHTML.indexOf('Check this claim') === -1);
+  area.value = '   ';
+  area.dispatchEvent(new A.win.Event('input', { bubbles: true }));
+  await tick(300);
+  eq('A19 an emptied note removes the icon', A.doc.querySelectorAll('span.sch-note-flag').length, 0);
+  area.value = 'Check this claim';
+  area.dispatchEvent(new A.win.Event('input', { bubbles: true }));
+  await tick(300);
+  A.shadow().querySelector('[data-act="note-close"]').click();
+  await tick(50);
+  ok('A20 note editor closes', A.shadow().querySelector('.note').hidden);
+
+  // eraser
+  A.shadow().querySelector('.tool[data-mode="erase"]').click();
+  const victim = A.marks().filter(function (m) { return m.textContent === 'once more'; })[0];
+  A.click(victim);
+  await tick(300);
+  eq('A21 eraser removed the highlight from the page', A.markText('sch-c2'), '');
+  eq('A22 eraser removed the highlight from storage', A.items().length, 1);
+  eq('A23 erased text is still in the page', A.doc.getElementById('b').textContent.indexOf('once more') > 0, true);
+
+  eq('A24 the page text is unchanged', A.doc.body.textContent, beforeText);
+  eq('A25 the toolbar adds no scrollable area',
+    [A.doc.documentElement.scrollWidth, A.doc.documentElement.scrollHeight].join('x'), beforeSize);
+
+  // ---------------------------------------------------------------- phase B
+  // "Reload" the same URL after the site re-rendered the article.
+  const B = await phase(REFLOWED);
+  await tick(400);
+  eq('B1 highlight restored after a reload', B.markText(), 'quick brown fox');
+  ok('B2 restored across new inline markup', B.marks().length >= 3, B.marks().length + ' marks');
+  eq('B3 restored in the right paragraph',
+    B.marks()[0].closest('p').id, 'a');
+  eq('B4 note icon restored', B.doc.querySelectorAll('span.sch-note-flag').length, 1);
+  ok('B5 no toolbar until you ask for it', B.shadow() === null || B.shadow().querySelector('.bar').hidden);
+  eq('B6 nothing duplicated in storage', B.items().length, 1);
+
+  // ---------------------------------------------------------------- phase C
+  // Same text twice on the page: the context must pick the right one.
+  const C = await phase(ARTICLE, 'twice');
+  C.open();
+  await tick(20);
+  C.mouseup(C.select('quick brown fox', 1));         // the one in <p id="b">
+  await tick(300);
+  eq('C1 second occurrence highlighted', C.marks()[0].closest('p').id, 'b');
+  const D = await phase(
+    '<h1>Fox news</h1>' +
+    '<p id="b">Later that day, the quick brown fox jumps over the lazy dog once more.</p>' +
+    '<p id="a">The quick brown fox jumps over the lazy dog. Nothing else happened.</p>',
+    'twice');
+  await tick(400);
+  eq('C2 context wins over position after the page is re-ordered',
+    D.marks().length ? D.marks()[0].closest('p').id : 'none', 'b');
+
+  // ---------------------------------------------------------------- phase E
+  // Text that is gone: nothing is drawn, nothing is lost, the toolbar says so.
+  store[keyOf('gone')] = {
+    schema: 1, url: pageUrl('gone'), title: 'Gone', updated: Date.now(),
+    items: [{ id: 'x1', color: 0, text: 'a sentence that is not on this page', prefix: '', suffix: '', start: 0, note: '', created: Date.now() }]
+  };
+  const E = await phase('<p>Completely different content.</p>', 'gone');
+  await tick(400);
+  eq('E1 nothing is drawn for text that vanished', E.marks().length, 0);
+  E.open();
+  await tick(50);
+  ok('E2 the toolbar reports it', !!E.shadow().querySelector('.count .warn'));
+  eq('E3 the record is kept, not discarded', E.items().length, 1);
+
+  // ---------------------------------------------------------------- phase F
+  // A highlight spanning several block elements.
+  const F = await phase('<ul><li id="l1">First item here</li><li id="l2">second item there</li></ul>',
+    'list');
+  F.open();
+  await tick(20);
+  const r = F.doc.createRange();
+  r.setStart(F.doc.getElementById('l1').firstChild, 6);
+  r.setEnd(F.doc.getElementById('l2').firstChild, 6);
+  const sel = F.win.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(r);
+  F.mouseup(F.doc.getElementById('l2'));
+  await tick(300);
+  eq('F1 highlight across two list items', F.markText(), 'item heresecond');
+  eq('F2 stored as one record', F.items().length, 1);
+  eq('F3 stored text keeps the block break', F.items()[0].text, 'item here second');
+  const G = await phase('<ul><li id="l1">First item here</li><li id="l2">second item there</li></ul>',
+    'list');
+  await tick(400);
+  eq('G1 multi-block highlight restored', G.markText(), 'item heresecond');
+
+  // ---------------------------------------------------------------- phase H
+  // Unpatched: the page must not be able to reach the extension's UI.
+  const H = await phase('<p>Private page</p>', 'private', true);
+  H.open();
+  await tick(50);
+  const host = H.doc.getElementById('sch-ui');
+  ok('H1 the toolbar exists', !!host);
+  eq('H2 the page cannot open the extension UI', host.shadowRoot, null);
+  eq('H3 the toolbar leaves no text in the page', H.doc.body.textContent, 'Private page');
+
+  // ---------------------------------------------------------------- phase T
+  // The note editor: its text box stays inside the frame, and the trash icon
+  // in its header deletes the note only, after asking.
+  const T = await phase(ARTICLE, 'trash');
+  T.open();
+  await tick(20);
+  T.mouseup(T.select('quick brown fox', 0));
+  await tick(700);                                   // past the "just added" guard
+  T.click(T.marks()[0]);
+  await tick(50);
+  const tNote = T.ui('.note');
+  const tArea = tNote.querySelector('textarea');
+  const fBox = tNote.getBoundingClientRect();
+  const aBox = tArea.getBoundingClientRect();
+  ok('T1 the note text box sits inside its frame',
+    aBox.left >= fBox.left + 10 && aBox.right <= fBox.right - 10,
+    [fBox.left, fBox.right, aBox.left, aBox.right].join(' '));
+  tArea.value = 'https://example.test/' + 'x'.repeat(200);
+  ok('T2 a long unbroken line wraps instead of scrolling sideways',
+    tArea.scrollWidth <= tArea.clientWidth, tArea.scrollWidth + ' > ' + tArea.clientWidth);
+  const tTrash = tNote.querySelector('.note-head [data-act="note-delete"]');
+  ok('T3 the note header has a trash icon', !!tTrash && !!tTrash.querySelector('svg'));
+  ok('T4 ... which is disabled while there is no note', tTrash.disabled);
+  T.type(tArea, 'Check this claim');
+  T.type(T.ui('.tag-input'), 'claims,');
+  await tick(300);
+  ok('T5 ... and enabled once there is one', !tTrash.disabled);
+  const ask = T.ui('dialog.ask');
+  tTrash.click();
+  await tick(50);
+  ok('T6 the trash asks first', ask.open && /Delete this note/.test(ask.textContent), ask.textContent);
+  ok('T7 ... saying the highlight and its tags stay', /highlight and its tags stay/.test(ask.textContent));
+  T.ui('[data-act="ask-no"]').click();
+  ok('T8 "Cancel" keeps the note and the editor', !ask.open && !tNote.hidden &&
+    T.items()[0].note === 'Check this claim');
+  tTrash.click();                                    // asked again straight away
+  await tick(50);
+  T.ui('[data-act="ask-yes"]').click();
+  await tick(300);
+  eq('T9 "Delete note" deletes the note', T.items()[0].note, '');
+  ok('T10 ... and only the note: the highlight and its tags stay',
+    T.marks().length === 1 && T.items().length === 1 && T.items()[0].tags.join() === 'claims');
+  ok('T11 ... its icon goes, and the editor closes',
+    T.doc.querySelectorAll('span.sch-note-flag').length === 0 && tNote.hidden && !ask.open);
+
+  // -------------------------------------------------------------- phase TAG
+  // Tags: typed as slugs, added with Enter or a comma, removed with a chip's
+  // x, and suggested from every tag in use anywhere in the extension.
+  store[keyOf('elsewhere')] = {
+    schema: 1, url: pageUrl('elsewhere'), title: 'Elsewhere', updated: 1,
+    items: [
+      { id: 'e1', color: 0, text: 'one', prefix: '', suffix: '', start: 0, note: '', tags: ['reading', 'research-paper'], created: 1 },
+      { id: 'e2', color: 0, text: 'two', prefix: '', suffix: '', start: 9, note: '', tags: ['reading'], created: 1 }
+    ]
+  };
+  const G2 = await phase(ARTICLE, 'tags');
+  G2.open();
+  await tick(20);
+  G2.mouseup(G2.select('quick brown fox', 0));
+  await tick(50);
+  G2.mouseup(G2.select('lazy dog', 0));
+  await tick(700);
+  G2.click(G2.mark('quick brown fox'));
+  await tick(50);
+  const tags = G2.ui('.tag-input');
+  tags.focus();
+  await tick(100);
+  G2.type(tags, 'Machine Learning');
+  eq('TAG1 what you type becomes a slug as you type', tags.value, 'machine-learning');
+  G2.key(tags, 'Enter');
+  await tick(300);
+  ok('TAG2 Enter adds it as a chip, saved', G2.chips().join() === 'machine-learning' && tags.value === '' &&
+    G2.item('quick brown fox').tags.join() === 'machine-learning', G2.chips().join());
+  G2.type(tags, 'To do,');
+  eq('TAG3 a comma adds it too', G2.chips().join(), 'machine-learning,to-do');
+  G2.type(tags, 'a, b ,c');
+  ok('TAG4 a pasted list adds each tag before the last comma',
+    G2.chips().join() === 'machine-learning,to-do,a,b' && tags.value === 'c', G2.chips().join() + ' / ' + tags.value);
+  G2.type(tags, 're');
+  eq('TAG5 tags used on other pages are suggested, most used first, with their counts',
+    G2.suggested().join(), 'reading:2,research-paper:1');
+  G2.key(tags, 'ArrowDown');
+  G2.key(tags, 'Enter');
+  await tick(50);
+  ok('TAG6 arrow down and Enter pick a suggestion', G2.chips().indexOf('reading') !== -1 &&
+    G2.suggested().join().indexOf('reading:') === -1, G2.chips().join() + ' / ' + G2.suggested().join());
+  G2.type(tags, 'res');
+  G2.ui('.suggest li').click();
+  await tick(300);
+  ok('TAG7 clicking a suggestion picks it', G2.chips().indexOf('research-paper') !== -1, G2.chips().join());
+  G2.type(tags, 'zzz');
+  ok('TAG8 nothing is suggested when nothing in use matches', G2.ui('.suggest').hidden);
+  G2.type(tags, '');
+  G2.key(tags, 'Escape');
+  await tick(20);
+  ok('TAG9 Esc closes the suggestions but not the editor', G2.ui('.suggest').hidden && !G2.ui('.note').hidden);
+  ['to-do', 'a', 'b', 'reading'].forEach(function (tag) {
+    G2.ui('.chip button[data-tag="' + tag + '"]').click();
+  });
+  await tick(300);
+  eq('TAG10 a chip\'s x removes that tag from the highlight', G2.item('quick brown fox').tags.join(),
+    'machine-learning,research-paper');
+  G2.ui('[data-act="note-close"]').click();
+  G2.click(G2.mark('lazy dog'));
+  await tick(50);
+  tags.focus();
+  G2.type(tags, '');
+  await tick(100);
+  eq('TAG11 suggestions count this page live and every other page (claims: phase T)',
+    G2.suggested().join(), 'reading:2,research-paper:2,claims:1,machine-learning:1');
+  ok('TAG12 a tag no longer used anywhere is not suggested', G2.suggested().join().indexOf('to-do') === -1);
+  eq('TAG13 a highlight with tags but no note shows no note icon',
+    G2.doc.querySelectorAll('span.sch-note-flag').length, 0);
+  const G3 = await phase(ARTICLE, 'tags');
+  await tick(300);
+  eq('TAG14 tags come back after a reload', G3.item('quick brown fox').tags.join(), 'machine-learning,research-paper');
+
+  // -------------------------------------------------------------- phase HOV
+  // Resting the pointer on a highlight shows a panel with the five colours, to
+  // recolour it, and a trash button; deleting asks first only when there is a
+  // note or tags.
+  function pressed(panel) {
+    const on = [...panel.querySelectorAll('.sw')].filter((b) => b.getAttribute('aria-pressed') === 'true');
+    return on.map((b) => b.getAttribute('data-slot')).join();
+  }
+  const P = await phase(ARTICLE, 'hover');
+  P.open();
+  await tick(20);
+  P.mouseup(P.select('quick brown fox', 0));
+  await tick(50);
+  P.mouseup(P.select('once more', 0));
+  await tick(700);
+  P.click(P.mark('once more'));
+  await tick(50);
+  P.type(P.ui('.note textarea'), 'Keep this');
+  P.ui('[data-act="note-close"]').click();
+  P.ui('[data-act="close"]').click();                // works with the toolbar hidden too
+  await tick(300);
+  const peek = P.ui('.peek');
+  const pen = store.settings.slot;
+  P.hover(P.mark('quick brown fox'));
+  await tick(100);
+  ok('HOV1 the panel waits a moment', peek.hidden);
+  await tick(300);
+  ok('HOV2 then shows', !peek.hidden);
+  const swatches = [...peek.querySelectorAll('.sw')];
+  ok('HOV3 with the five colours, as set in the settings',
+    swatches.length === 5 && swatches.every((b, i) =>
+      P.win.getComputedStyle(b.querySelector('i')).backgroundColor ===
+      P.win.getComputedStyle(P.ui('.bar .sw[data-slot="' + i + '"] i')).backgroundColor),
+    swatches.length);
+  eq('HOV4 the highlight\'s own colour marked', pressed(peek), String(P.item('quick brown fox').color));
+  ok('HOV5 above the highlight',
+    peek.getBoundingClientRect().bottom <= P.mark('quick brown fox').getBoundingClientRect().top);
+  P.ui('.peek .sw[data-slot="3"]').click();
+  await tick(300);
+  ok('HOV6 a colour recolours the highlight, on the page and in storage',
+    P.mark('quick brown fox').className === 'sch-hl sch-c3' && P.item('quick brown fox').color === 3,
+    P.mark('quick brown fox').className);
+  ok('HOV7 ... leaving the highlighter in use as it was',
+    store.settings.slot === pen && pressed(P.ui('.bar')) === String(pen), [pen, pressed(P.ui('.bar'))]);
+  ok('HOV8 ... and the panel stays, the new colour marked', !peek.hidden && pressed(peek) === '3');
+  P.ui('.peek .sw[data-slot="3"]').click();
+  await tick(300);
+  eq('HOV9 the colour it already has changes nothing', P.item('quick brown fox').color, 3);
+  P.hover(P.mark('once more'));
+  await tick(400);
+  P.ui('.peek .sw[data-slot="4"]').click();
+  await tick(300);
+  ok('HOV10 a highlight with a note keeps its underline and its icon',
+    P.mark('once more').className === 'sch-hl sch-c4 sch-has-note' &&
+    P.doc.querySelectorAll('span.sch-note-flag').length === 1, P.mark('once more').className);
+  P.hover(P.mark('quick brown fox'));
+  await tick(1600);                                  // past the "my own write" guard
+  const elsewhere = JSON.parse(JSON.stringify(store[keyOf('hover')]));
+  elsewhere.items.forEach((it) => { if (it.text === 'quick brown fox') { it.color = 1; } });
+  P.win.chrome.storage.local.set({ [keyOf('hover')]: elsewhere });
+  await tick(50);
+  ok('HOV11 recoloured in another tab, it repaints here, and in the open panel',
+    P.mark('quick brown fox').classList.contains('sch-c1') && pressed(peek) === '1',
+    [P.mark('quick brown fox').className, pressed(peek)]);
+  P.leave(P.mark('quick brown fox'));
+  await tick(100);
+  ok('HOV12 it lingers a moment after the pointer leaves', !peek.hidden);
+  await tick(350);
+  ok('HOV13 then goes', peek.hidden);
+  P.hover(P.mark('quick brown fox'), 1);
+  await tick(400);
+  ok('HOV14 no panel while dragging out a selection', peek.hidden);
+  P.hover(P.mark('quick brown fox'));
+  await tick(400);
+  P.ui('[data-act="hl-delete"]').click();
+  await tick(300);
+  ok('HOV15 its trash deletes a plain highlight at once',
+    !P.mark('quick brown fox') && !P.item('quick brown fox') && !P.ui('dialog.ask').open && peek.hidden);
+  P.hover(P.mark('once more'));
+  await tick(400);
+  P.ui('[data-act="hl-delete"]').click();
+  await tick(50);
+  ok('HOV16 one with a note asks first', P.ui('dialog.ask').open &&
+    /Its note goes with it/.test(P.ui('dialog.ask').textContent), P.ui('dialog.ask').textContent);
+  P.ui('[data-act="ask-yes"]').click();
+  await tick(300);
+  ok('HOV17 and deletes it on "Delete"', !P.mark('once more') && P.items().length === 0 &&
+    P.doc.querySelectorAll('span.sch-note-flag').length === 0);
+  P.open();
+  P.mouseup(P.select('lazy dog', 0));
+  await tick(700);
+  P.click(P.mark('lazy dog'));
+  await tick(50);
+  P.type(P.ui('.tag-input'), 'dogs,');
+  P.ui('[data-act="note-close"]').click();
+  P.ui('.tool[data-mode="erase"]').click();
+  P.hover(P.mark('lazy dog'));
+  await tick(400);
+  ok('HOV18 no panel in eraser mode (the eraser deletes on click)', peek.hidden);
+  P.click(P.mark('lazy dog'));
+  await tick(50);
+  ok('HOV19 the eraser asks first too, for a highlight with tags',
+    P.ui('dialog.ask').open && /Its tags go with it/.test(P.ui('dialog.ask').textContent));
+  P.ui('[data-act="ask-no"]').click();
+  await tick(300);
+  ok('HOV20 and "Cancel" keeps it', !!P.mark('lazy dog') && P.items().length === 1);
+
+  // ---------------------------------------------------------------- phase S
+  // Text selected before the toolbar button is clicked is highlighted with the
+  // last highlighter used, even when the click has only just injected the
+  // script and the saved colour and highlights are still loading.
+  store.settings = Object.assign({}, store.settings, { slot: 3 });
+  store[keyOf('select')] = {
+    schema: 1, url: pageUrl('select'), title: 'Select', updated: Date.now(),
+    items: [{ id: 's0', color: 1, text: 'lazy dog', prefix: 'The quick brown fox jumps over the ',
+      suffix: '. Nothing else happened.', start: 44, note: '', created: 1 }]
+  };
+  storageDelay = 150;
+  const S = await phase(ARTICLE, 'select', false, function (win, doc) {
+    selectIn(win, doc, 'quick brown fox', 1);        // the one in <p id="b">
+  });
+  ok('S1 the click opened the toolbar while the colour and highlights were loading',
+    !S.shadow().querySelector('.bar').hidden && S.marks().length === 0);
+  await tick(600);
+  storageDelay = 0;
+  eq('S2 the selected text is highlighted once they have loaded', S.markText('sch-c3'), 'quick brown fox');
+  eq('S3 ... where it was selected', (S.marks().filter(function (m) {
+    return m.classList.contains('sch-c3'); })[0] || { closest: function () { return { id: 'none' }; } })
+    .closest('p').id, 'b');
+  eq('S4 ... with the last highlighter used, and saved',
+    S.items().filter(function (i) { return i.text === 'quick brown fox' && i.color === 3; }).length, 1);
+  eq('S5 the saved highlight came back beside it', S.markText('sch-c1'), 'lazy dog');
+  eq('S6 nothing else stored', S.items().length, 2);
+  ok('S7 the selection is cleared', S.win.getSelection().isCollapsed);
+
+  storageDelay = 150;
+  const S2 = await phase(ARTICLE, 'select-fresh', false, function (win, doc) {
+    selectIn(win, doc, 'lazy dog', 0);
+  });
+  await tick(600);
+  storageDelay = 0;
+  eq('S8 on a page with nothing saved it is highlighted too', S2.markText('sch-c3'), 'lazy dog');
+  ok('S9 ... without claiming highlights "came back"', S2.shadow().querySelector('.nudge').hidden);
+
+  // The script was already there (automatic restore), and a highlighter was
+  // picked in another tab since it loaded.
+  const R = await phase(ARTICLE, 'select-ready');
+  await tick(200);
+  R.win.chrome.storage.local.set({ settings: Object.assign({}, store.settings, { slot: 4 }) });
+  await tick(50);
+  R.select('once more', 0);
+  R.open();
+  await tick(300);
+  eq('S10 with the script already loaded, the highlighter picked in another tab is used',
+    R.markText('sch-c4'), 'once more');
+  ok('S11 ... and the toolbar opens', !R.shadow().querySelector('.bar').hidden);
+  R.select('lazy dog', 0);                           // selected with the keyboard: no mouseup
+  R.open();
+  await tick(300);
+  ok('S12 with the toolbar open, the button just closes it',
+    R.shadow().querySelector('.bar').hidden && R.items().length === 1 && R.markText() === 'once more');
+
+  // ---------------------------------------------------------------- phase K
+  // Picking a colour while text is selected highlights it in that colour.
+  const K = await phase(ARTICLE, 'colour-click');
+  await tick(200);
+  K.open();
+  await tick(80);
+  const kUi = function (sel) { return K.shadow().querySelector(sel); };
+  kUi('.tool[data-mode="pause"]').click();
+  K.mouseup(K.select('lazy dog', 0));                // in pause mode a drag only selects
+  await tick(300);
+  eq('K1 in pause mode a selection is not highlighted', K.items().length, 0);
+  kUi('.bar .sw[data-slot="3"]').click();
+  await tick(300);
+  eq('K2 clicking a colour highlights the selection in that colour', K.markText('sch-c3'), 'lazy dog');
+  ok('K3 ... switches to that highlighter and clears the selection',
+    kUi('.bar .sw[data-slot="3"]').getAttribute('aria-pressed') === 'true' &&
+    kUi('.tool[data-mode="pause"]').getAttribute('aria-pressed') === 'false' &&
+    K.win.getSelection().isCollapsed);
+  kUi('.tool[data-mode="erase"]').click();
+  K.select('once more', 0);                          // selected with the keyboard: no mouseup
+  kUi('.bar .sw[data-slot="1"]').click();
+  await tick(300);
+  eq('K4 the same from the eraser', K.markText('sch-c1'), 'once more');
+  kUi('.bar .sw[data-slot="0"]').click();
+  await tick(300);
+  ok('K5 with nothing selected, a colour click only picks the highlighter',
+    K.items().length === 2 && store.settings.slot === 0, JSON.stringify([K.items().length, store.settings.slot]));
+
+  // ---------------------------------------------------------------- phase NB
+  // The note editor: a press outside closes it; its edges and corners resize
+  // it, and each note keeps its own size. Also: a toolbar left by an older
+  // copy of the script (its extension reloaded) is removed when this one
+  // opens. (A taller frame, so the editor's usual size fits.)
+  const NB = await phase(ARTICLE, 'note-box');
+  NB.frame.style.height = '480px';
+  await tick(200);
+  const staleUi = NB.doc.createElement('div');
+  staleUi.id = 'sch-ui';
+  NB.doc.documentElement.appendChild(staleUi);
+  NB.open();
+  await tick(80);
+  ok('NB1 a toolbar left by an older copy is replaced, not doubled',
+    NB.doc.querySelectorAll('#sch-ui').length === 1 && !staleUi.isConnected);
+  function press(P, el, x, y) {
+    el.dispatchEvent(new P.win.PointerEvent('pointerdown',
+      { bubbles: true, composed: true, button: 0, clientX: x || 0, clientY: y || 0 }));
+  }
+  function dragTo(P, x, y) {
+    P.win.dispatchEvent(new P.win.PointerEvent('pointermove', { clientX: x, clientY: y }));
+    P.win.dispatchEvent(new P.win.PointerEvent('pointerup', { clientX: x, clientY: y }));
+  }
+  const eUi = function (sel) { return NB.shadow().querySelector(sel); };
+  NB.mouseup(NB.select('quick brown fox', 0));
+  await tick(700);
+  NB.click(NB.marks()[0]);
+  await tick(50);
+  press(NB, eUi('.note textarea'));
+  ok('NB2 a press inside the note editor keeps it open', !eUi('.note').hidden);
+  press(NB, NB.doc.getElementById('b'));
+  ok('NB3 a press on the page closes it', eUi('.note').hidden);
+  NB.click(NB.marks()[0]);
+  await tick(50);
+  press(NB, eUi('.bar .sw[data-slot="1"]'));
+  ok('NB4 so does a press on the toolbar', eUi('.note').hidden);
+  NB.click(NB.marks()[0]);
+  await tick(50);
+  const eNote = eUi('.note');
+  const eText = eUi('.note textarea');
+  const box0 = [eNote.offsetLeft, eNote.offsetTop, eNote.offsetWidth, eText.offsetHeight];
+  eq('NB5 a note opens at the usual size: 360 wide, a text box 150 high',
+    JSON.stringify(box0.slice(2)), JSON.stringify([360, 150]));
+  press(NB, eUi('.edge[data-edge="se"]'), 100, 100);
+  dragTo(NB, 140, 110);
+  const box1 = [eNote.offsetLeft, eNote.offsetTop, eNote.offsetWidth, eText.offsetHeight];
+  eq('NB6 dragging the bottom-right corner widens it and makes the text box taller',
+    JSON.stringify(box1), JSON.stringify([box0[0], box0[1], box0[2] + 40, box0[3] + 10]));
+  press(NB, eUi('.edge[data-edge="w"]'), 100, 100);
+  dragTo(NB, 80, 100);
+  const box2 = [eNote.offsetLeft, eNote.offsetWidth];
+  eq('NB7 dragging the left edge widens it leftwards, the right edge staying put',
+    JSON.stringify(box2), JSON.stringify([box1[0] - 20, box1[2] + 20]));
+  press(NB, eUi('.edge[data-edge="n"]'), 100, 100);
+  dragTo(NB, 100, 110);
+  eq('NB8 dragging the top edge down shortens the text box, the bottom staying put',
+    JSON.stringify([eNote.offsetTop, eText.offsetHeight]), JSON.stringify([box1[1] + 10, box1[3] - 10]));
+  press(NB, eUi('.edge[data-edge="e"]'), 100, 100);
+  dragTo(NB, -400, 100);
+  eq('NB9 it cannot be made narrower than its minimum', eNote.offsetWidth, 240);
+  const sized = { width: 240, height: box1[3] - 10 };
+  await tick(300);
+  eq('NB10 the size is stored with that highlight', JSON.stringify(NB.items()[0].size), JSON.stringify(sized));
+  ok('NB11 ... not as a setting for every note', !('note' in store.settings), JSON.stringify(store.settings));
+  NB.shadow().querySelector('[data-act="note-close"]').click();
+  NB.mouseup(NB.select('lazy dog', 0));
+  await tick(700);
+  const lazyMark = function (P) { return P.marks().filter(function (m) { return m.textContent === 'lazy dog'; })[0]; };
+  NB.click(lazyMark(NB));
+  await tick(50);
+  eq('NB12 another highlight\'s note still opens at the usual size',
+    JSON.stringify([eNote.offsetWidth, eText.offsetHeight]), JSON.stringify([360, 150]));
+  NB.shadow().querySelector('[data-act="note-close"]').click();
+  NB.click(NB.marks()[0]);
+  await tick(50);
+  eq('NB13 and the resized one opens at its own size again',
+    JSON.stringify([eNote.offsetWidth, eText.offsetHeight]), JSON.stringify([sized.width, sized.height]));
+  press(NB, eUi('.edge[data-edge="se"]'), 100, 100);
+  dragTo(NB, 100, 900);
+  ok('NB14 it cannot be made taller than the screen', eNote.offsetTop + eNote.offsetHeight <= NB.doc.documentElement.clientHeight - 10,
+    JSON.stringify([eNote.offsetTop, eNote.offsetHeight, NB.doc.documentElement.clientHeight]));
+  press(NB, eUi('.edge[data-edge="se"]'), 100, 100);    // back to the size checked below
+  dragTo(NB, 100, 100 - (eText.offsetHeight - sized.height));
+  NB.shadow().querySelector('[data-act="note-close"]').click();
+  await tick(300);
+
+  // After a reload (the same page loaded again), each note from storage.
+  const NB2 = await phase(ARTICLE, 'note-box');
+  NB2.frame.style.height = '480px';
+  await tick(300);
+  NB2.open();
+  await tick(80);
+  const nb2Size = function () {
+    return JSON.stringify([NB2.shadow().querySelector('.note').offsetWidth, NB2.shadow().querySelector('.note textarea').offsetHeight]);
+  };
+  NB2.click(NB2.marks()[0]);
+  await tick(50);
+  eq('NB15 after a reload, the resized note opens at its size', nb2Size(), JSON.stringify([sized.width, sized.height]));
+  NB2.shadow().querySelector('[data-act="note-close"]').click();
+  NB2.click(lazyMark(NB2));
+  await tick(50);
+  eq('NB16 ... and the other at the usual size', nb2Size(), JSON.stringify([360, 150]));
+  NB2.shadow().querySelector('[data-act="note-close"]').click();
+
+  // ---------------------------------------------------------------- phase Z
+  // A page narrower than the toolbar (as with a large browser zoom; the frame
+  // is really resized): it wraps, stays on screen, and goes back to its place
+  // when there is room again. Notes fit too. Virtual time runs no rendering
+  // steps, so Chrome never fires 'resize' here and the test fires it; the
+  // real-Chrome run (scripts/e2e.py) zooms for real.
+  function resizeFrame(P, width) {
+    P.frame.style.width = width;
+    P.win.dispatchEvent(new P.win.Event('resize'));
+  }
+  const Z = await phase(ARTICLE, 'narrow');
+  await tick(200);
+  Z.open();
+  await tick(80);
+  const zBar = Z.shadow().querySelector('.bar');
+  const wide = zBar.getBoundingClientRect();
+  resizeFrame(Z, '260px');
+  await tick(100);
+  const narrow = zBar.getBoundingClientRect();
+  const zClose = Z.shadow().querySelector('[data-act="close"]').getBoundingClientRect();
+  const zRoom = Z.doc.documentElement.clientWidth;
+  ok('Z1 a page narrower than the toolbar wraps it onto more rows, all on screen',
+    narrow.left >= 8 && narrow.right <= zRoom - 8 && zClose.right <= zRoom - 8 && narrow.height > wide.height,
+    JSON.stringify([narrow.left, narrow.right, narrow.height, wide.height, zRoom]));
+  Z.mouseup(Z.select('quick brown fox', 0));
+  await tick(700);
+  Z.click(Z.marks()[0]);
+  await tick(50);
+  const zNote = Z.shadow().querySelector('.note').getBoundingClientRect();
+  ok('Z2 a note opened there fits on screen too, its usual height cut down to fit',
+    zNote.left >= 0 && zNote.right <= zRoom && zNote.bottom <= Z.doc.documentElement.clientHeight,
+    JSON.stringify([zNote.left, zNote.right, zRoom, zNote.bottom, Z.doc.documentElement.clientHeight]));
+  resizeFrame(Z, '');
+  await tick(100);
+  const zBack = zBar.getBoundingClientRect();
+  ok('Z3 with room again the toolbar goes back to where it was',
+    zBack.left === wide.left && zBack.top === wide.top && zBack.height === wide.height,
+    JSON.stringify([zBack.left, zBack.top, zBack.height, wide.left, wide.top, wide.height]));
+
+  // ---------------------------------------------------------------- phase N
+  // The toolbar click is what brought the highlights back: say they can come
+  // back by themselves, and lead to the setting.
+  function sent(P, type) {
+    return P.win.chrome.runtime.__sent.filter(function (m) { return m && m.type === type; });
+  }
+  const N = await phase(ARTICLE);                    // the page from phase A: one saved highlight
+  await tick(300);
+  N.open();
+  await tick(80);
+  const nudge = N.shadow().querySelector('.nudge');
+  ok('N1 a click that restored highlights offers automatic restore', !!nudge && !nudge.hidden);
+  eq('N2 it asked whether auto-restore covers this page', sent(N, 'sch-auto-state').length, 1);
+  N.shadow().querySelector('[data-act="hint-on"]').click();
+  await tick(20);
+  eq('N3 "Turn on" opens that setting', sent(N, 'sch-open-options').map(function (m) { return m.section; }).join(), 'auto');
+  ok('N4 and the hint goes away', nudge.hidden);
+
+  autoOn = true;
+  const N2 = await phase(ARTICLE);
+  await tick(300);
+  N2.open();
+  await tick(80);
+  ok('N5 no hint when auto-restore already covers the page', N2.shadow().querySelector('.nudge').hidden);
+  autoOn = false;
+
+  const N3 = await phase('<p>Nothing saved here</p>', 'empty');
+  await tick(200);
+  N3.open();
+  await tick(80);
+  ok('N6 no hint on a page with nothing saved', N3.shadow().querySelector('.nudge').hidden);
+
+  // The click injects the script and opens the toolbar before the saved
+  // highlights have loaded: the hint must still come once they have.
+  storageDelay = 150;
+  const N4 = await phase(ARTICLE, undefined, false, true);
+  ok('N7 the toolbar opened before the saved highlights loaded',
+    !N4.shadow().querySelector('.bar').hidden && N4.marks().length === 0 &&
+    N4.shadow().querySelector('.nudge').hidden);
+  await tick(600);
+  storageDelay = 0;
+  ok('N8 the hint still comes once they have', N4.marks().length > 0 &&
+    !N4.shadow().querySelector('.nudge').hidden);
+  N4.shadow().querySelector('[data-act="hint-quiet"]').click();
+  await tick(50);
+  eq('N9 "Don\'t show again" is remembered', store.settings && store.settings.quiet, true);
+  const N5 = await phase(ARTICLE);
+  await tick(300);
+  N5.open();
+  await tick(80);
+  ok('N10 and respected on the next page load', N5.shadow().querySelector('.nudge').hidden);
+  eq('N11 without asking the background again', sent(N5, 'sch-auto-state').length, 0);
+
+  // ---------------------------------------------------------------- phase U
+  // Which page is "the same page": the address highlights are saved under.
+  // This page was reached through a link with tracking parameters and a
+  // #fragment, which must not end up in storage or in the export.
+  const U = await phase('<p>The quick brown fox jumps over the lazy dog.</p>',
+    'utm&utm_source=news&fbclid=abc#section');
+  const pk = U.win.SCH.pageKey;
+  eq('U1 link-tracking parameters are dropped',
+    pk('https://example.test/a?id=7&utm_source=x&utm_medium=y&fbclid=1&gclid=2&msclkid=3'),
+    'page:https://example.test/a?id=7');
+  ok('U2 other query parameters count', pk('https://example.test/a?page=2') !== pk('https://example.test/a?page=3'));
+  eq('U3 login credentials are dropped', pk('https://user:secret@example.test/a'), 'page:https://example.test/a');
+  eq('U4 a plain #fragment is dropped', pk('https://example.test/a#top'), 'page:https://example.test/a');
+  eq('U5 a #/route is kept', pk('https://example.test/app#/inbox/3'), 'page:https://example.test/app#/inbox/3');
+  eq('U6 pages that cannot be saved have no key',
+    [pk('chrome://settings'), pk('data:text/html,x'), pk('javascript:alert(1)'), pk('not a url')].join(), ',,,');
+  U.open();
+  await tick(20);
+  U.mouseup(U.select('lazy dog', 0));
+  await tick(300);
+  const uRec = store[keyOf('utm')];
+  ok('U7 a highlight made after a tracking link is saved under the clean address',
+    !!uRec && uRec.items.length === 1, JSON.stringify(Object.keys(store)));
+  eq('U8 ... and the record holds only that address', uRec && uRec.url, pageUrl('utm'));
+
+  // --------------------------------------------------------------- phase RR
+  // A page that re-renders after loading (a single-page app) throws the marks
+  // away: they are put back. When it moves to another address without a
+  // reload, the highlights saved for that address take over.
+  store[keyOf('spa-a')] = {
+    schema: 1, url: pageUrl('spa-a'), title: 'A', updated: Date.now(),
+    items: [{ id: 'ra', color: 0, text: 'lazy dog', prefix: 'The quick brown fox jumps over the ',
+      suffix: '. Nothing else happened.', start: 44, note: '', created: 1 }]
+  };
+  store[keyOf('spa-b')] = {
+    schema: 1, url: pageUrl('spa-b'), title: 'B', updated: Date.now(),
+    items: [{ id: 'rb', color: 2, text: 'once more', prefix: 'over the lazy dog ', suffix: '',
+      start: 120, note: '', created: 1 }]
+  };
+  const RR = await phase(ARTICLE, 'spa-a');
+  await tick(200);
+  eq('RR1 the saved highlight is on the page', RR.markText(), 'lazy dog');
+  RR.doc.body.innerHTML = ARTICLE;                   // re-rendered: the marks are gone
+  await tick(700);
+  eq('RR2 it is put back after the page re-renders', RR.markText(), 'lazy dog');
+  RR.win.history.pushState(null, '', pageUrl('spa-b'));
+  RR.doc.body.innerHTML = ARTICLE;                   // the app shows its next "page"
+  await tick(700);
+  eq('RR3 after moving to another address without a reload, its highlights show', RR.markText(), 'once more');
+  ok('RR4 ... and only those', RR.marks().length > 0 && RR.marks().every(function (m) {
+    return m.getAttribute('data-sch-id') === 'rb';
+  }));
+
+  // ---------------------------------------------------------------- phase M
+  // Malformed stored entries (no id, or nothing at all) are left out instead
+  // of breaking the page, whether they are loaded or arrive from elsewhere.
+  store[keyOf('malformed')] = {
+    schema: 1, url: pageUrl('malformed'), title: 'M', updated: Date.now(),
+    items: [null, { text: 'no id' }, { id: 'm1', color: 1, text: 'lazy dog',
+      prefix: 'The quick brown fox jumps over the ', suffix: '', start: 44, note: '' }]
+  };
+  const M = await phase(ARTICLE, 'malformed');
+  await tick(200);
+  eq('M1 the well-formed highlight is placed', M.markText(), 'lazy dog');
+  const mRec = clone(store[keyOf('malformed')]);
+  mRec.items.push(null, { id: 'm2', color: 2, text: 'once more', prefix: '', suffix: '', start: 120, note: '' });
+  M.win.chrome.storage.local.set({ [keyOf('malformed')]: mRec });
+  await tick(100);
+  eq('M2 a change from elsewhere that holds a malformed entry still applies', M.markText('sch-c2'), 'once more');
+
+  // -------------------------------------------------------------- phase IMP
+  // Highlights from an installed set: drawn with a dotted underline next to
+  // your own, read-only, and switched off or removed live.
+  const impUrl = pageUrl('imported');
+  const impMeta = { id: 'demo', name: 'Demo set', author: 'Sam', description: '', sha256: '', source: 'hub',
+    installed: 1, enabled: true, pages: ['ipage:' + impUrl], count: 2 };
+  store['set:demo'] = clone(impMeta);
+  store['ipage:' + impUrl] = { sets: { demo: { title: 'Fox news', items: [
+    { id: 'i1', color: 2, text: 'lazy dog', prefix: 'The quick brown fox jumps over the ',
+      suffix: '. Nothing else happened.', start: 44, note: '', tags: [] },
+    { id: 'i2', color: 4, text: 'once more', prefix: 'over the lazy dog ', suffix: '', start: 120,
+      note: '<img src=x onerror="window.pwned=1">Read the source.', tags: [] }
+  ] } } };
+  store[keyOf('imported')] = {
+    schema: 1, url: impUrl, title: 'Fox news', updated: Date.now(),
+    items: [{ id: 'own1', color: 0, text: 'lazy dog', prefix: 'The quick brown fox jumps over the ',
+      suffix: '. Nothing else happened.', start: 44, note: '', created: 1 }]
+  };
+  const IM = await phase(ARTICLE, 'imported');
+  await tick(200);
+  const imps = () => Array.prototype.slice.call(IM.doc.querySelectorAll('mark.sch-imp'));
+  const impText = () => imps().map((m) => m.textContent).join(',');
+  eq('IMP1 the set\'s highlights are drawn on the page', impText(), 'lazy dog,once more');
+  const impStyle = IM.win.getComputedStyle(imps()[1]);
+  ok('IMP2 with a dotted underline in their colour, never filled like yours',
+    imps()[1].className === 'sch-imp sch-c4' && impStyle.textDecorationStyle === 'dotted' &&
+    impStyle.backgroundColor === 'rgba(0, 0, 0, 0)', [imps()[1].className, impStyle.textDecorationStyle, impStyle.backgroundColor]);
+  eq('IMP3 your own highlight on the same text is drawn as well', IM.markText(), 'lazy dog');
+  const impMark = imps()[1];
+  IM.hover(impMark);
+  await tick(100);
+  const tip = IM.ui('.tip');
+  ok('IMP4 resting on one waits a moment', !tip || tip.hidden);
+  await tick(300);
+  eq('IMP5 then shows the set it is from and its note, as text', IM.ui('.tip').textContent,
+    'Demo set\n\n<img src=x onerror="window.pwned=1">Read the source.');
+  ok('IMP6 ... nothing in the note runs', !IM.shadow().querySelector('img') && !IM.doc.querySelector('img') && !IM.win.pwned);
+  ok('IMP7 their highlight offers no colours or trash (it is not yours)', IM.ui('.peek').hidden);
+  IM.leave(impMark);
+  await tick(50);
+  ok('IMP8 leaving hides it', IM.ui('.tip').hidden);
+  IM.open();
+  await tick(50);
+  IM.click(impMark);
+  await tick(50);
+  ok('IMP9 clicking it opens no note editor', IM.ui('.note').hidden);
+  IM.ui('[data-act="mode"][data-mode="erase"]').click();
+  IM.click(impMark);
+  await tick(300);
+  ok('IMP10 the eraser leaves it alone', impText() === 'lazy dog,once more' && !!store['ipage:' + impUrl] &&
+    store['ipage:' + impUrl].sets.demo.items.length === 2);
+  IM.ui('[data-act="mode"][data-mode="erase"]').click();
+  IM.mouseup(IM.select('once more', 0));
+  await tick(300);
+  ok('IMP11 their highlighted text can be highlighted by you too, and both stay',
+    IM.items().length === 2 && IM.markText() === 'lazy dogonce more' && impText() === 'lazy dog,once more',
+    [IM.items().length, IM.markText(), impText()]);
+  const off = clone(impMeta);
+  off.enabled = false;
+  IM.win.chrome.storage.local.set({ 'set:demo': off });
+  await tick(100);
+  ok('IMP12 switching the set off takes its highlights off the page, keeping yours',
+    imps().length === 0 && IM.markText() === 'lazy dogonce more', [impText(), IM.markText()]);
+  IM.win.chrome.storage.local.set({ 'set:demo': clone(impMeta) });
+  await tick(100);
+  eq('IMP13 switching it on draws them again', impText(), 'lazy dog,once more');
+  IM.win.chrome.storage.local.remove(['set:demo', 'ipage:' + impUrl]);
+  await tick(100);
+  ok('IMP14 removing the set takes them off', imps().length === 0 && IM.markText() === 'lazy dogonce more');
+  ok('IMP15 the page text is as it was', IM.doc.getElementById('a').textContent ===
+    'The quick brown fox jumps over the lazy dog. Nothing else happened.' &&
+    IM.doc.getElementById('a').querySelectorAll('mark').length === 1);
+
+  document.getElementById('results').textContent =
+    results.join('\n') + '\n\n' + (failures ? failures + ' FAILURE(S)' : 'ALL ' + results.length + ' CHECKS PASSED');
+  document.title = failures ? 'FAIL' : 'PASS';
+}
+
+run().catch(function (err) {
+  document.getElementById('results').textContent =
+    results.join('\n') + '\nHARNESS ERROR: ' + (err && err.stack || err);
+  document.title = 'ERROR';
+});
+</script>
+</body>
+</html>

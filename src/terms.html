@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Scholiast: terms</title>
+<link rel="stylesheet" href="css/options.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><img src="icons/icon-48.png" alt="" width="24" height="24"> Scholiast</div>
+  <nav>
+    <a href="options.html#mine">My highlights</a>
+    <a href="options.html#installed">Installed sets</a>
+    <a href="options.html#hub">Hub</a>
+    <a href="options.html#settings">Settings</a>
+    <a href="terms.html" aria-current="page">Terms</a>
+  </nav>
+</header>
+
+<main class="terms">
+  <h1>Terms and privacy</h1>
+
+  <h2>What this extension does</h2>
+  <p>It highlights text on web pages in five colours, keeps a note and tags on each highlight, and
+    brings your highlights back when you visit the page again. You can share a selection of your
+    highlights as a set, and install sets other people have shared through the hub.</p>
+
+  <h2>Where your data is kept</h2>
+  <ul>
+    <li>Your highlights, notes, tags, installed sets and settings are stored in this browser profile
+      on this computer (<code>chrome.storage.local</code>). They are never stored in your Google
+      account and never reach your other devices.</li>
+    <li>Removing the extension deletes all of it. Make a backup first (Settings, Backup).</li>
+    <li>The browser allows the extension 10 MB. Installed sets count towards it.</li>
+    <li>If you allow the extension in Incognito windows, highlights made there are saved like any
+      others and stay after the window closes.</li>
+  </ul>
+
+  <h2>When the extension goes online</h2>
+  <ul>
+    <li>Only on the settings page, and only when you click Refresh, View, Install or Update.
+      Nothing else in the extension connects to the internet, and it never connects by
+      itself.</li>
+    <li>It connects to one address only, the hub: <code id="hub-address"></code>. The browser's
+      security settings for the extension block every other address.</li>
+    <li>The hub can see your internet address, the time, and which files you downloaded. No account,
+      no cookies and nothing about the page you were on are sent.</li>
+    <li>Share to hub saves your set as a file and opens the hub's page for sending it in a normal
+      browser tab. The extension itself never uploads anything.</li>
+  </ul>
+
+  <h2>What websites can see</h2>
+  <ul>
+    <li>A highlight has to be part of the page to be visible, so the website's own scripts can see
+      which passages are highlighted, in which colour, and whether a highlight has a note. This
+      includes highlights from installed sets.</li>
+    <li>Websites cannot read the text of notes or tags: they are shown in a part of the page that
+      the website's scripts cannot open.</li>
+    <li>While you type a note or a tag, a website that deliberately records keystrokes can see what
+      you type. Don't type anything sensitive into a note on a website you don't trust.</li>
+    <li>With automatic restore on, a website can tell that the extension is installed.</li>
+  </ul>
+
+  <h2>Automatic restore</h2>
+  <p>Off by default. Without it, highlights come back when you click the extension's button on a
+    page. Turning it on asks the browser to let the extension read and change pages on all
+    websites, which is what painting highlights as a page loads needs. It reads pages only to find
+    and draw your highlights, and sends nothing anywhere. Turn it off at any time.</p>
+
+  <h2>Sharing a set</h2>
+  <ul>
+    <li>A set file holds, for each highlight you leave checked: the highlighted text, up to 64
+      characters of text before and after it, its note, its tags, its highlighter number and the day
+      it was made; for each page: its address and title; and the set name, your name and the
+      description you enter.</li>
+    <li>Page addresses are stored without login names, link-tracking parameters and
+      <code>#</code> fragments. Other parts of an address are kept, so check the addresses of the
+      pages you share. Pages on your own computer (<code>file:</code>) are never included.</li>
+    <li>The hub owner reviews each set before it is published. Once it is published, anyone can
+      download it, keep it and pass it on. Taking a set off the hub does not remove copies people
+      already have.</li>
+    <li>By sending a set to the hub you confirm you may share it, and you allow the hub owner to
+      publish it and others to use it. Quote only as much of a page as your notes need.</li>
+  </ul>
+
+  <h2>Installing sets</h2>
+  <ul>
+    <li>Sets are written by other people. The hub owner reviews them, but a set can still be wrong,
+      out of date, offensive or misleading. Nothing in a set is an instruction from this
+      extension.</li>
+    <li>Highlights from installed sets are drawn with a dotted underline, so you can tell them from
+      your own. Show on pages turns a set off without removing it. You can remove a set at any
+      time.</li>
+    <li>A highlight from a set is drawn only if its text is still on the page.</li>
+  </ul>
+
+  <h2>How the hub is kept safe</h2>
+  <ul>
+    <li>The hub's list of sets must be signed with the hub owner's key, which is built into this
+      extension. A list that is changed, forged or older than one already seen is refused.</li>
+    <li>Each set file must match the fingerprint (SHA-256) given for it in the signed list.</li>
+    <li>Every set is then checked: its size is limited, and everything in it is treated as plain
+      text. Sets cannot contain links, scripts, formatting or anything else that runs.</li>
+  </ul>
+
+  <h2>Backup and restore</h2>
+  <ul>
+    <li>A backup holds everything: your highlights with their notes and tags, the full addresses of
+      your pages (including pages on your computer), your installed sets and your colours. Keep it
+      private.</li>
+    <li>Restore adds what is in a backup to what you have. It never deletes anything. Highlights you
+      already have are not doubled.</li>
+  </ul>
+
+  <h2>Limits</h2>
+  <ul>
+    <li>Text in form fields, editable areas, frames from other sites, a page's own embedded
+      components and the browser's PDF viewer can't be highlighted. Neither can browser pages or the
+      Chrome Web Store.</li>
+    <li>Pages on your computer can be highlighted only if you allow the extension access to file
+      addresses in <code>chrome://extensions</code>.</li>
+    <li>A highlight is found again by its text and the text around it. If that text changes or
+      disappears, the highlight is kept but not drawn. Short phrases that repeat on a page that
+      changes a lot can occasionally land on another occurrence.</li>
+    <li>Two addresses count as the same page when they differ only in login names, link-tracking
+      parameters or <code>#</code> fragments (except <code>#/</code> routes).</li>
+    <li>After the extension is reloaded or updated, reload the tabs that were open.</li>
+    <li>When the page is pinch-zoomed in, a confirmation can sit partly off screen.</li>
+  </ul>
+
+  <h2>No warranty</h2>
+  <p>The extension and the hub are provided as they are, without any warranty. Keep a backup of
+    anything you would not want to lose.</p>
+
+  <h2>About</h2>
+  <p>A scholiast was a scholar who wrote notes in the margins of old texts, for the readers who
+    came after. <span id="version"></span></p>
+</main>
+
+<script src="js/hub-config.js"></script>
+<script src="js/terms.js"></script>
+</body>
+</html>

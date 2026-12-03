@@ -1,0 +1,100 @@
+/* highlights.css -- the highlights themselves.
+ *
+ * This is the only stylesheet that goes into the page, because the <mark>
+ * elements have to live in the page's own DOM. The toolbar, the note editor and
+ * the text of your notes stay inside a shadow root instead (js/highlighter.js),
+ * where the page's CSS and the page's scripts cannot reach them.
+ *
+ * The five colours arrive as custom properties on <html>, so adjusting a colour
+ * in the settings repaints every highlight made with that slot at once.
+ */
+
+mark.sch-hl {
+  background-color: var(--sch-hl-0, rgba(255, 228, 77, 0.42)) !important;
+  color: inherit !important;
+  font: inherit !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 2px;
+  box-shadow: none !important;
+  text-shadow: none !important;
+  display: inline !important;
+}
+
+mark.sch-hl.sch-c0 { background-color: var(--sch-hl-0, rgba(255, 228, 77, 0.42)) !important; }
+mark.sch-hl.sch-c1 { background-color: var(--sch-hl-1, rgba(140, 230, 140, 0.42)) !important; }
+mark.sch-hl.sch-c2 { background-color: var(--sch-hl-2, rgba(140, 210, 255, 0.42)) !important; }
+mark.sch-hl.sch-c3 { background-color: var(--sch-hl-3, rgba(255, 158, 199, 0.42)) !important; }
+mark.sch-hl.sch-c4 { background-color: var(--sch-hl-4, rgba(255, 178, 112, 0.42)) !important; }
+
+/* A highlight from an installed set (someone else's): a dotted underline in
+ * its highlighter's colour, no fill, so it never looks like one of yours. */
+mark.sch-imp {
+  background: transparent !important;
+  color: inherit !important;
+  font: inherit !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  display: inline !important;
+  text-decoration: underline dotted var(--sch-line-0, rgb(230, 190, 0)) !important;
+  text-decoration-thickness: 2px !important;
+  text-underline-offset: 3px !important;
+}
+
+mark.sch-imp.sch-c1 { text-decoration-color: var(--sch-line-1, rgb(80, 190, 80)) !important; }
+mark.sch-imp.sch-c2 { text-decoration-color: var(--sch-line-2, rgb(60, 160, 230)) !important; }
+mark.sch-imp.sch-c3 { text-decoration-color: var(--sch-line-3, rgb(240, 110, 160)) !important; }
+mark.sch-imp.sch-c4 { text-decoration-color: var(--sch-line-4, rgb(240, 140, 60)) !important; }
+
+/* A highlight that carries a note gets a quiet underline as well, so it is
+ * still distinguishable when the page is printed in black and white. */
+mark.sch-hl.sch-has-note {
+  box-shadow: inset 0 -0.12em 0 rgba(0, 0, 0, 0.32) !important;
+}
+
+/* The note flag. One per highlight, and only when the note is not empty: an
+ * empty note leaves no trace on the page. It carries no text itself, so it
+ * cannot be read by the page and does not end up in copied text; the note is
+ * shown by the extension's own UI. */
+span.sch-note-flag {
+  all: unset;
+  display: inline-block !important;
+  box-sizing: content-box !important;
+  vertical-align: super !important;
+  width: 9px !important;
+  height: 9px !important;
+  margin: 0 2px !important;
+  padding: 2px !important;
+  border-radius: 4px !important;
+  background: #18181b !important;
+  color: #fafafa !important;
+  cursor: pointer !important;
+  opacity: 0.85;
+  -webkit-user-select: none !important;
+  user-select: none !important;
+}
+
+span.sch-note-flag:hover {
+  opacity: 1;
+  background: #3f3f46 !important;
+}
+
+/* Two short lines on a dark chip: a note, drawn with gradients so the
+ * stylesheet needs no image, no font glyph and no network. */
+span.sch-note-flag::after {
+  content: "" !important;
+  display: block !important;
+  width: 9px !important;
+  height: 9px !important;
+  border-radius: 1px !important;
+  background:
+    linear-gradient(currentColor, currentColor) 0 2px / 9px 1.5px no-repeat,
+    linear-gradient(currentColor, currentColor) 0 5.5px / 6px 1.5px no-repeat !important;
+}
+
+@media print {
+  span.sch-note-flag { display: none !important; }
+}

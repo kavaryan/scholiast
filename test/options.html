@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>settings page tests</title>
+<style>body{font:13px/1.5 monospace} iframe{width:1000px;height:900px;border:1px solid #ccc}</style>
+</head>
+<body>
+<pre id="results">running...</pre>
+<script>
+// Loads the real src/options.html in an iframe with chrome.* stubbed: the
+// lists and their filters, export (with unchecking), sharing, installed sets,
+// the hub list, settings, backup and restore. Then the set checker
+// (src/js/sets.js) is fed hostile files. The hub's network side (signature,
+// fingerprints, replayed lists, the content security policy) is tested in real
+// Chrome by scripts/e2e.py.
+
+const results = [];
+let failures = 0;
+function ok(n, c, extra) { if (!c) { failures++; } results.push((c ? 'PASS ' : 'FAIL ') + n + (c || extra === undefined ? '' : '  <<< ' + extra)); }
+function eq(n, got, want) { ok(n, got === want, 'got ' + JSON.stringify(got) + ' want ' + JSON.stringify(want)); }
+function tick(ms) { return new Promise((r) => setTimeout(r, ms)); }
+function clone(v) { return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); }
+function at(day) { return Date.parse(day + 'T12:00:00'); }
+
+const SHA_A = 'a'.repeat(64);
+const SHA_B = 'b'.repeat(64);
+const store = {
+  settings: { colors: ['#ffe44d', '#8ce68c', '#8cd2ff', '#ff9ec7', '#ffb270'], slot: 0, bar: null },
+  'page:http://example.test/article': {
+    schema: 1, url: 'http://example.test/article', title: 'Fox news', updated: 1764000000000,
+    items: [
+      { id: 'i1', color: 0, text: 'quick brown fox', prefix: 'The ', suffix: ' jumps', start: 13, note: 'Check this claim', tags: ['claims', 'animals'], created: at('2026-11-20') },
+      { id: 'i2', color: 2, text: 'lazy dog', prefix: 'over the ', suffix: '.', start: 38, note: '', created: at('2026-11-25') }
+    ]
+  },
+  'page:http://other.test/page': {
+    schema: 1, url: 'http://other.test/page', title: 'Other', updated: 1763000000000,
+    items: [{ id: 'j1', color: 1, text: 'something else', prefix: '', suffix: '', start: 2, note: 'note two', tags: ['claims', 'Not A Slug'], created: at('2026-10-01') }]
+  },
+  'page:file:///home/me/notes.html': {
+    schema: 1, url: 'file:///home/me/notes.html', title: 'Local notes', updated: 1762000000000,
+    items: [{ id: 'f1', color: 3, text: 'local thing', prefix: '', suffix: '', start: 0, note: '', created: at('2026-11-01') }]
+  },
+  'set:fox-facts': {
+    id: 'fox-facts', name: 'Fox facts', author: 'Sam', description: '', sha256: SHA_A, source: 'hub',
+    installed: 2, enabled: true, pages: ['ipage:https://news.test/fox'], count: 2
+  },
+  'ipage:https://news.test/fox': { sets: { 'fox-facts': { title: 'Fox story', items: [
+    { id: 'i1', color: 1, text: 'red fox', prefix: '', suffix: '', start: 0, note: '<img src=x onerror="window.pwned=1">', tags: ['foxes'], date: '2026-11-02' },
+    { id: 'i2', color: 4, text: 'den', prefix: '', suffix: '', start: 9, note: '', tags: [], date: '2026-11-03' }
+  ] } } },
+  'set:birds': {
+    id: 'birds', name: 'Birds', author: 'Kim', description: '', sha256: '', source: 'backup',
+    installed: 1, enabled: true, pages: ['ipage:https://birds.example.org/owl'], count: 1
+  },
+  'ipage:https://birds.example.org/owl': { sets: { birds: { title: 'Owls', items: [
+    { id: 'i1', color: 0, text: 'barn owl', prefix: '', suffix: '', start: 0, note: 'nocturnal', tags: ['owls'], date: '2026-09-09' }
+  ] } } },
+  hub: { version: 3, fetched: 1, updated: '', sets: [
+    { id: 'fox-facts', name: 'Fox facts', author: 'Sam', description: 'Foxes.', highlights: 2, pages: 1, tags: ['foxes'], domains: ['news.test'], sha256: SHA_B, bytes: 100, updated: '' },
+    { id: 'new-set', name: 'Rivers', author: 'Lee', description: 'Long rivers.', highlights: 5, pages: 2, tags: ['geo'], domains: ['rivers.test'], sha256: SHA_A, bytes: 100, updated: '' }
+  ] }
+};
+
+let requested = null;
+const downloads = [];
+const tabs = [];
+const changeListeners = [];
+
+function makeChrome() {
+  function notify() { changeListeners.forEach((fn) => { try { fn({}, 'local'); } catch (e) { /* */ } }); }
+  return {
+    runtime: { getManifest() { return { version: '1.0' }; } },
+    tabs: { create(p) { tabs.push(p); return Promise.resolve({}); } },
+    storage: {
+      local: {
+        get(keys) {
+          const out = {};
+          if (keys === null || keys === undefined) { Object.assign(out, clone(store)); }
+          else if (typeof keys === 'string') { if (keys in store) { out[keys] = clone(store[keys]); } }
+          else if (Array.isArray(keys)) { keys.forEach((k) => { if (k in store) { out[k] = clone(store[k]); } }); }
+          return Promise.resolve(out);
+        },
+        set(obj) { Object.keys(obj).forEach((k) => { store[k] = clone(obj[k]); }); notify(); return Promise.resolve(); },
+        remove(keys) { (Array.isArray(keys) ? keys : [keys]).forEach((k) => { delete store[k]; }); notify(); return Promise.resolve(); },
+        getBytesInUse() { return Promise.resolve(JSON.stringify(store).length); }
+      },
+      onChanged: { addListener(fn) { changeListeners.push(fn); } }
+    },
+    permissions: {
+      contains() { return Promise.resolve(false); },
+      getAll() { return Promise.resolve({ permissions: ['storage'], origins: [] }); },
+      request(p) { requested = p; return Promise.resolve(true); },
+      remove() { return Promise.resolve(true); },
+      onAdded: { addListener() {} },
+      onRemoved: { addListener() {} }
+    }
+  };
+}
+
+// The settings page in a fresh frame (a fresh page load) on the shared stub.
+async function openOptions(body, srcs, hash) {
+  const frame = document.createElement('iframe');
+  document.body.appendChild(frame);
+  const win = frame.contentWindow;
+  const doc = frame.contentDocument;
+  doc.open();
+  doc.write(body.replace(/href="css\//g, 'href="/src/css/').replace(/src="icons\//g, 'src="/src/icons/'));
+  doc.close();
+  if (hash) { win.history.replaceState(null, '', '#' + hash); }
+  win.chrome = makeChrome();
+  // Catch exports instead of downloading them: the click on the download
+  // link is cancelled here and the file is read back from the link.
+  doc.addEventListener('click', function (e) {
+    const link = e.target.closest && e.target.closest('a[download]');
+    if (!link) { return; }
+    e.preventDefault();
+    downloads.push({ name: link.download, href: link.href });
+  }, true);
+  for (const src of srcs) {
+    await new Promise((res, rej) => {
+      const s = doc.createElement('script');
+      s.src = src.indexOf('/') === 0 ? src : '/src/' + src;
+      s.onload = res;
+      s.onerror = () => rej(new Error('load ' + src));
+      doc.head.appendChild(s);
+    });
+  }
+  await tick(300);
+  return { win, doc };
+}
+
+async function lastDownload() {
+  return (await fetch(downloads[downloads.length - 1].href)).text();
+}
+
+async function run() {
+  const html = await (await fetch('/src/options.html')).text();
+  const srcs = [];
+  const body = html.replace(/<script[^>]*src="([^"]+)"[^>]*><\/script>/g, function (m, src) {
+    srcs.push(src);
+    return '';
+  });
+  const { win, doc } = await openOptions(body, srcs);
+  const $ = (sel) => doc.querySelector(sel);
+  const all = (sel) => Array.prototype.slice.call(doc.querySelectorAll(sel));
+  const visible = (id) => !$('#view-' + id).hidden;
+  function type(input, value) { input.value = value; input.dispatchEvent(new win.Event('input', { bubbles: true })); }
+  function choose(select, value) { select.value = value; select.dispatchEvent(new win.Event('change', { bubbles: true })); }
+  function button(scope, label) { return all(scope + ' button').filter((b) => b.textContent === label)[0]; }
+  async function go(hash) { win.location.hash = hash; await tick(30); }
+
+  // ------------------------------------------------------------ navigation
+  ok('V1 opens on your highlights, the other views hidden', visible('mine') && !visible('installed') && !visible('hub') && !visible('settings'));
+  eq('V2 the menu marks where you are', $('nav a[aria-current="page"]').textContent, 'My highlights');
+  await go('settings');
+  ok('V3 the menu switches views', visible('settings') && !visible('mine'));
+  await go('mine');
+
+  // ------------------------------------------------------- my highlights
+  const mineItems = () => all('#mine-list .item');
+  const mineTexts = () => mineItems().map((li) => li.querySelector('.text').textContent).join(',');
+  eq('M1 every page is listed', all('#mine-list .page').length, 3);
+  eq('M2 every highlight is listed', mineItems().length, 4);
+  eq('M3 newest page first', $('#mine-list .page-title').textContent, 'Fox news');
+  eq('M4 tags shown cleaned to slugs, with the day', all('#mine-list .meta')[0].textContent, '#claims  #animals  2026-11-20');
+  eq('M5 a page links to its address', $('#mine-list a.page-title').getAttribute('href'), 'http://example.test/article');
+  const f = (sel) => $('#mine-filters ' + sel);
+  const searches = all('#mine-filters input[type="search"]');
+  type(searches[0], 'something');
+  eq('M6 search finds text', mineTexts(), 'something else');
+  type(searches[0], 'animals');
+  eq('M7 ... and tags', mineTexts(), 'quick brown fox');
+  type(searches[0], '');
+  eq('M8 the tag list holds the tags in use, most used first',
+    all('#mine-filters select')[0].textContent, 'All tagsclaimsanimalsnot-a-slug');
+  choose(all('#mine-filters select')[0], 'claims');
+  eq('M9 filter by tag', mineTexts(), 'quick brown fox,something else');
+  choose(all('#mine-filters select')[0], '');
+  type(searches[1], 'other');
+  eq('M10 filter by page title or address', mineTexts(), 'something else');
+  type(searches[1], '');
+  type(searches[2], '^example\\.test$');
+  eq('M11 filter by domain, as a regular expression', mineTexts(), 'quick brown fox,lazy dog');
+  type(searches[2], '(');
+  ok('M12 a broken expression is marked, and filters nothing', searches[2].getAttribute('aria-invalid') === 'true' && mineItems().length === 4);
+  type(searches[2], '');
+  f('.colors .sw[data-slot="2"]').click();
+  eq('M13 filter by colour', mineTexts(), 'lazy dog');
+  f('.colors .sw[data-slot="0"]').click();
+  eq('M14 ... several colours at once', mineTexts(), 'quick brown fox,lazy dog');
+  f('.colors .sw[data-slot="0"]').click();
+  f('.colors .sw[data-slot="2"]').click();
+  const dates = all('#mine-filters input[type="date"]');
+  dates[0].value = '2026-11-01';
+  dates[0].dispatchEvent(new win.Event('input', { bubbles: true }));
+  dates[1].value = '2026-11-21';
+  dates[1].dispatchEvent(new win.Event('input', { bubbles: true }));
+  eq('M15 filter by date, from and to', mineTexts(), 'quick brown fox,local thing');
+  choose(all('#mine-filters select')[1], 'with');
+  eq('M16 ... and by note', mineTexts(), 'quick brown fox');
+  button('#mine-filters', 'Clear').click();
+  eq('M17 Clear shows everything again', mineItems().length, 4);
+  type(searches[0], 'nothing like this');
+  eq('M18 nothing matching says so', $('#mine-list .empty').textContent, 'Nothing matches.');
+  type(searches[0], '');
+
+  // -------------------------------------------------------------- export
+  choose(all('#mine-filters select')[0], 'claims');
+  $('#mine-export').click();
+  const dialog = $('#export-dialog');
+  const picks = () => all('#export-items input');
+  ok('E1 Export lists the highlights shown, each checked', dialog.open && picks().length === 2 && picks().every((b) => b.checked));
+  eq('E2 ... and counts them', $('#export-title').textContent, 'Export 2 highlights');
+  picks()[1].click();
+  eq('E3 an unchecked highlight is left out', $('#export-title').textContent, 'Export 1 highlight');
+  ok('E4 "All" follows the boxes', !$('#export-all').checked);
+  type($('#export-name'), 'Claims');
+  type($('#export-author'), 'Ana');
+  $('#export-save').click();
+  await tick(100);
+  const set1 = JSON.parse(await lastDownload());
+  eq('E5 the file is named after the set', downloads[downloads.length - 1].name, 'claims.json');
+  ok('E6 it is a set file with the checked highlight only',
+    set1.format === 'scholiast/set' && set1.version === 1 && set1.name === 'Claims' && set1.author === 'Ana' &&
+    set1.pages.length === 1 && set1.pages[0].highlights.length === 1 && set1.pages[0].highlights[0].text === 'quick brown fox',
+    JSON.stringify(set1));
+  const h1 = set1.pages[0].highlights[0];
+  ok('E7 a highlight carries its note, tags, highlighter, day and context, and nothing else',
+    JSON.stringify(Object.keys(h1)) === '["text","note","tags","highlighter","date","before","after","offset"]' &&
+    h1.note === 'Check this claim' && h1.highlighter === 1 && h1.date === '2026-11-20' && h1.before === 'The ',
+    JSON.stringify(h1));
+  ok('E8 the dialog closes, and your name is remembered', !dialog.open && store.settings.author === 'Ana');
+  button('#mine-filters', 'Clear').click();
+  $('#mine-export').click();
+  eq('E9 pages on this computer (file:) are never offered', picks().length, 3);
+  eq('E10 your name is filled in', $('#export-author').value, 'Ana');
+  $('#export-all').click();
+  ok('E11 "All" unchecks every box, and nothing can be saved', picks().every((b) => !b.checked) && $('#export-save').disabled && $('#export-share').disabled);
+  $('#export-all').click();
+  $('#export-name').value = '';
+  $('#export-md').click();
+  await tick(100);
+  const md = await lastDownload();
+  ok('E12 Markdown quotes the highlights with their notes and tags',
+    md.indexOf('# My highlights') === 0 && md.indexOf('- > quick brown fox') !== -1 &&
+    md.indexOf('  Check this claim') !== -1 && md.indexOf('  Tags: #claims #animals') !== -1, md);
+  $('#mine-export').click();
+  const before = downloads.length;
+  $('#export-share').click();
+  await tick(100);
+  ok('E13 Share to hub saves the file and opens the hub\'s page for sending it',
+    downloads.length === before + 1 && tabs.length === 1 && tabs[0].url === win.SCH_HUB.submit, JSON.stringify(tabs));
+
+  // ------------------------------------------------- deleting your own
+  all('#mine-list .item .x')[1].click();
+  await tick(400);
+  eq('D1 the cross deletes that highlight', store['page:http://example.test/article'].items.map((i) => i.id).join(), 'i1');
+  button('#mine-list', 'Remove page').click();
+  const confirm = $('#confirm-dialog');
+  ok('D2 Remove page asks first', confirm.open && /every highlight on this page/.test($('#confirm-title').textContent));
+  $('#confirm-no').click();
+  await tick(50);
+  ok('D3 Cancel keeps it', !confirm.open && !!store['page:http://example.test/article']);
+  button('#mine-list', 'Remove page').click();
+  $('#confirm-yes').click();
+  await tick(400);
+  ok('D4 confirmed, the page goes', !store['page:http://example.test/article'] && all('#mine-list .page').length === 2);
+
+  // ------------------------------------------------------ installed sets
+  await go('installed');
+  const cards = () => all('#sets .set');
+  eq('I1 installed sets are listed', cards().map((c) => c.querySelector('h3').textContent).join(), 'Fox facts,Birds');
+  ok('I2 a set the hub has changed offers an update', !!button('#sets .set:first-child', 'Update') && !button('#sets .set:last-child', 'Update'));
+  const notes = all('#installed-list .note').map((n) => n.textContent);
+  ok('I3 another person\'s note is shown as text, never as markup',
+    notes.indexOf('<img src=x onerror="window.pwned=1">') !== -1 && !doc.querySelector('#installed-list img') && !win.pwned, JSON.stringify(notes));
+  eq('I4 their highlights show which set they are from', all('#installed-list .meta')[0].textContent, '#foxes  2026-11-02  Fox facts');
+  const isel = all('#installed-filters select');
+  choose(isel[1], 'Birds');
+  eq('I5 filter by set', all('#installed-list .text').map((t) => t.textContent).join(), 'barn owl');
+  choose(isel[1], '');
+  choose(isel[2], 'Sam');
+  eq('I6 filter by author', all('#installed-list .text').map((t) => t.textContent).join(), 'red fox,den');
+  choose(isel[2], '');
+  const isearch = all('#installed-filters input[type="search"]');
+  type(isearch[2], 'example\\.org$');
+  eq('I7 filter by domain', all('#installed-list .text').map((t) => t.textContent).join(), 'barn owl');
+  type(isearch[2], '');
+  cards()[1].querySelector('.switch input').click();
+  await tick(400);
+  eq('I8 Show on pages switches a set off', store['set:birds'].enabled, false);
+  button('#sets .set:first-child', 'Remove').click();
+  ok('I9 Remove asks first', confirm.open && /Fox facts/.test($('#confirm-title').textContent));
+  $('#confirm-yes').click();
+  await tick(400);
+  ok('I10 confirmed, the set and its highlights go', !store['set:fox-facts'] && !store['ipage:https://news.test/fox'] &&
+    cards().length === 1 && !!store['set:birds']);
+
+  // ----------------------------------------------------------------- hub
+  await go('hub');
+  const hubCards = () => all('#hub-sets .set');
+  eq('H1 the hub list last downloaded is shown, without going online', hubCards().length, 2);
+  ok('H2 a set not installed can be installed, and viewed first', !!button('#hub-sets .set:last-child', 'Install') && !!button('#hub-sets .set:last-child', 'View'));
+  type($('#hub-search'), 'river');
+  eq('H3 the hub list can be searched', hubCards().map((c) => c.querySelector('h3').textContent).join(), 'Rivers');
+  type($('#hub-search'), 'nothing like this');
+  eq('H4 ... and says when nothing matches', $('#hub-sets .empty').textContent, 'Nothing matches.');
+  type($('#hub-search'), '');
+
+  // ------------------------------------------------------------ settings
+  await go('auto');
+  ok('S1 options.html#auto opens the settings at automatic restore', visible('settings') && doc.querySelector('.card:target').id === 'auto');
+  eq('S2 automatic restore reported as off', $('#auto-state').textContent, 'Off');
+  $('#auto-toggle').click();
+  await tick(100);
+  ok('S3 Turn on asks for access to all sites', requested && requested.origins[0] === '<all_urls>', JSON.stringify(requested));
+  const colour = $('#swatches input');
+  colour.value = '#ff0000';
+  colour.dispatchEvent(new win.Event('input', { bubbles: true }));
+  await tick(400);
+  ok('S4 a colour change is stored, and the picker is kept (not rebuilt)', store.settings.colors[0] === '#ff0000' && $('#swatches input') === colour);
+  ok('S5 storage use is shown', /^\d+ KB of 10 MB used$/.test($('#usage').textContent), $('#usage').textContent);
+
+  $('#backup').click();
+  await tick(100);
+  const backupText = await lastDownload();
+  const backup = JSON.parse(backupText);
+  ok('B1 Back up saves everything: your highlights, installed sets and colours',
+    backup.format === 'scholiast/backup' && backup.pages.length === 2 && backup.sets.length === 1 &&
+    backup.sets[0].set.format === 'scholiast/set' && backup.settings.colors[0] === '#ff0000', backupText.slice(0, 300));
+  $('#delete-all').click();
+  ok('B2 Delete my highlights asks first', confirm.open);
+  $('#confirm-yes').click();
+  await tick(400);
+  ok('B3 ... and deletes your highlights only', !Object.keys(store).some((k) => k.indexOf('page:') === 0) &&
+    !!store['set:birds'] && !!store.settings);
+  async function restore(text) {
+    const dt = new win.DataTransfer();
+    dt.items.add(new win.File([text], 'backup.json', { type: 'application/json' }));
+    $('#restore-file').files = dt.files;
+    // Reading the file is real work outside the harness's virtual clock, so
+    // wait for the page to report the outcome rather than for a set time.
+    const status = $('#backup-status');
+    status.textContent = '';
+    const reported = new Promise((done) => {
+      new win.MutationObserver((m, obs) => { obs.disconnect(); done(); }).observe(status, { childList: true, characterData: true, subtree: true });
+    });
+    $('#restore-file').dispatchEvent(new win.Event('change', { bubbles: true }));
+    await reported;
+    await tick(400);
+  }
+  delete store['set:birds'];
+  delete store['ipage:https://birds.example.org/owl'];
+  await restore(backupText);
+  eq('B4 Restore brings back your highlights', Object.keys(store).filter((k) => k.indexOf('page:') === 0).length, 2);
+  ok('B5 ... and the installed sets, as they were', !!store['set:birds'] && store['set:birds'].enabled === false &&
+    store['ipage:https://birds.example.org/owl'].sets.birds.items[0].text === 'barn owl');
+  eq('B6 ... and says so', $('#backup-status').textContent, 'Restored.');
+  await restore(backupText);
+  eq('B7 restoring again doubles nothing', store['page:http://other.test/page'].items.length, 1);
+  const keysBefore = Object.keys(store).sort().join();
+  await restore('{"format":"something else"}');
+  ok('B8 a file that is not a backup is refused, and nothing changes',
+    $('#backup-status').textContent === 'This is not a backup file.' && $('#backup-status').classList.contains('bad') &&
+    Object.keys(store).sort().join() === keysBefore, $('#backup-status').textContent);
+
+  // ----------------------------------------------- the set checker (sets.js)
+  const S = win.SCHSets;
+  function set(pages, extra) {
+    return JSON.stringify(Object.assign({ format: 'scholiast/set', version: 1, name: 'T', pages: pages }, extra || {}));
+  }
+  function page(url, highlights) { return { url: url, title: 'P', highlights: highlights }; }
+  function refused(text) { try { S.readSet(text); return ''; } catch (e) { return e.message; } }
+  const good = S.readSet(set([page('https://a.test/x?utm_source=n&id=3#top', [
+    { text: 'one', note: 'n', tags: ['A b', 'a-b', 'c'], highlighter: 3, date: '2026-11-02', before: 'b', after: 'a', offset: 7 }
+  ])]));
+  ok('C1 a set file is read into highlights', good.pages.length === 1 && good.pages[0].items[0].text === 'one' &&
+    good.pages[0].items[0].color === 2 && good.pages[0].items[0].start === 7, JSON.stringify(good));
+  eq('C2 page addresses are cleaned like your own', good.pages[0].url, 'https://a.test/x?id=3');
+  eq('C3 tags are cleaned to slugs, without doubles', good.pages[0].items[0].tags.join(), 'a-b,c');
+  eq('C4 pages that are not web pages are dropped (javascript:, data:, file:)',
+    refused(set([page('javascript:alert(1)', [{ text: 'x' }]), page('data:text/html,x', [{ text: 'x' }]), page('file:///etc/passwd', [{ text: 'x' }])])),
+    'This set has no highlights.');
+  const odd = S.readSet(set([page('https://a.test/', [{ text: 'a\u202eb\x07c\u200bd', note: 'x\u202ey\u2066z\u200cw\nline' }])],
+    { name: 'Evil\u202egnp.exe', author: 'line\nbreak' }));
+  eq('C5 direction-reversing and control characters are removed from names', odd.name, 'Evilgnp.exe');
+  eq('C6 ... from notes (line breaks and the zero-width non-joiner used in Persian kept)', odd.pages[0].items[0].note, 'xyz\u200cw\nline');
+  eq('C7 ... and from quoted text, as the page index has it', odd.pages[0].items[0].text, 'abcd');
+  eq('C8 names are one line', odd.author, 'line break');
+  const proto = S.readSet('{"format":"scholiast/set","version":1,"name":"P","__proto__":{"polluted":1},' +
+    '"pages":[{"url":"https://a.test/","highlights":[{"text":"t","__proto__":{"polluted":1},"tags":{"__proto__":["x"]}}]}]}');
+  ok('C9 "__proto__" in a file pollutes nothing', proto.polluted === undefined && proto.pages[0].items[0].polluted === undefined &&
+    ({}).polluted === undefined && proto.pages[0].items[0].tags.length === 0);
+  const clamp = S.readSet(set([page('https://a.test/', [{ text: 'x'.repeat(3000), note: 'n'.repeat(6000), highlighter: 9, offset: -4, date: 'yesterday' }])]));
+  const ci = clamp.pages[0].items[0];
+  ok('C10 lengths are capped, numbers and days checked', ci.text.length === 2000 && ci.note.length === 5000 &&
+    ci.color === 0 && ci.start === 0 && ci.date === '', JSON.stringify([ci.text.length, ci.note.length, ci.color, ci.start, ci.date]));
+  const many = [];
+  for (let i = 0; i < 201; i++) { many.push({ text: 't' + i }); }
+  eq('C11 too many highlights on one page are refused', refused(set([page('https://a.test/', many)])), 'This set has too many highlights on one page.');
+  const pagesMany = [];
+  for (let i = 0; i < 1001; i++) { pagesMany.push(page('https://a.test/' + i, [{ text: 't' }])); }
+  eq('C12 too many pages are refused', refused(set(pagesMany)), 'This set has too many pages.');
+  eq('C13 a file over 2 MB is refused', refused(set([page('https://a.test/', [{ text: 't', note: 'n'.repeat(2200000) }])])), 'This file is too large.');
+  eq('C14 something that is not JSON is refused', refused('<html>'), 'This is not a file from Scholiast.');
+  eq('C15 JSON that is not a set is refused', refused('{"format":"scholiast/backup","version":1,"pages":[]}'), 'This is not a set file.');
+  eq('C16 a damaged highlight refuses the whole set', refused(set([page('https://a.test/', ['text'])])), 'This set file is damaged.');
+  const round = S.readSet(JSON.stringify(S.writeSet({ name: 'R', author: 'A', description: 'D' },
+    [{ key: 'page:https://a.test/x', title: 'X', item: { text: 'hello', note: 'n', tags: ['t'], color: 4, created: at('2026-05-06'), prefix: 'p', suffix: 's', start: 3 } }])));
+  const ri = round.pages[0].items[0];
+  ok('C17 a written set reads back the same', round.name === 'R' && ri.text === 'hello' && ri.color === 4 &&
+    ri.date === '2026-05-06' && ri.prefix === 'p' && ri.start === 3 && ri.tags.join() === 't', JSON.stringify(round));
+  function badIndex(sets) { try { S.normalizeIndex({ format: 'scholiast/hub', version: 2, sets: sets }); return ''; } catch (e) { return e.message; } }
+  const entry = { id: 'ok-set', name: 'N', sha256: SHA_A };
+  ok('C18 a hub list is checked: ids, fingerprints, doubles',
+    badIndex([entry]) === '' && badIndex([Object.assign({}, entry, { id: '../x' })]) !== '' &&
+    badIndex([Object.assign({}, entry, { sha256: 'zz' })]) !== '' && badIndex([entry, entry]) !== '');
+  eq('C19 a set file in another format is refused', refused(set([page('https://a.test/', [{ text: 'x' }])]).replace('"scholiast/set"', '"other/set"')),
+    'This is not a set file.');
+
+  document.getElementById('results').textContent =
+    results.join('\n') + '\n\n' + (failures ? failures + ' FAILURE(S)' : 'ALL ' + results.length + ' CHECKS PASSED');
+  document.title = failures ? 'FAIL' : 'PASS';
+}
+
+run().catch(function (err) {
+  document.getElementById('results').textContent =
+    results.join('\n') + '\nHARNESS ERROR: ' + (err && err.stack || err);
+});
+</script>
+</body>
+</html>

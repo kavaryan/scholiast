@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Scholiast</title>
+<link rel="stylesheet" href="css/options.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><img src="icons/icon-48.png" alt="" width="24" height="24"> Scholiast</div>
+  <nav>
+    <a href="#mine" data-view="mine">My highlights</a>
+    <a href="#installed" data-view="installed">Installed sets</a>
+    <a href="#hub" data-view="hub">Hub</a>
+    <a href="#settings" data-view="settings">Settings</a>
+    <a href="terms.html">Terms</a>
+  </nav>
+</header>
+
+<main>
+  <section class="view" id="view-mine">
+    <div class="tools">
+      <div class="filters" id="mine-filters"></div>
+      <button class="btn" id="mine-export" type="button">Export</button>
+    </div>
+    <div class="list" id="mine-list"></div>
+  </section>
+
+  <section class="view" id="view-installed" hidden>
+    <div class="sets" id="sets"></div>
+    <div class="tools">
+      <div class="filters" id="installed-filters"></div>
+    </div>
+    <div class="list" id="installed-list"></div>
+  </section>
+
+  <section class="view" id="view-hub" hidden>
+    <div id="hub-browse">
+      <div class="tools">
+        <input id="hub-search" type="search" placeholder="Search the hub" aria-label="Search the hub" autocomplete="off">
+        <button class="btn" id="hub-refresh" type="button">Refresh</button>
+      </div>
+      <p class="status" id="hub-status" role="status"></p>
+      <div class="sets" id="hub-sets"></div>
+    </div>
+    <div id="hub-detail" hidden>
+      <div class="tools">
+        <button class="btn ghost" id="hub-back" type="button">Back</button>
+      </div>
+      <div class="set-head" id="hub-set"></div>
+      <p class="status" id="hub-set-status" role="status"></p>
+      <div class="tools">
+        <div class="filters" id="hub-filters"></div>
+      </div>
+      <div class="list" id="hub-list"></div>
+    </div>
+  </section>
+
+  <section class="view" id="view-settings" hidden>
+    <section class="card">
+      <h2>Highlighter colours</h2>
+      <div class="swatches" id="swatches"></div>
+      <button class="btn ghost" id="reset-colors" type="button">Reset colours</button>
+    </section>
+
+    <section class="card" id="auto">
+      <h2>Restore highlights automatically</h2>
+      <p id="auto-state"></p>
+      <button class="btn" id="auto-toggle" type="button" disabled>Turn on</button>
+    </section>
+
+    <section class="card">
+      <h2>Backup</h2>
+      <div class="row">
+        <button class="btn" id="backup" type="button">Back up</button>
+        <button class="btn ghost" id="restore" type="button">Restore</button>
+        <input id="restore-file" type="file" accept=".json,application/json" hidden>
+      </div>
+      <p class="status" id="backup-status" role="status"></p>
+    </section>
+
+    <section class="card">
+      <h2>Storage</h2>
+      <p id="usage"></p>
+      <button class="btn ghost danger" id="delete-all" type="button">Delete my highlights</button>
+    </section>
+  </section>
+</main>
+
+<dialog class="sheet" id="export-dialog" aria-labelledby="export-title">
+  <h2 id="export-title">Export</h2>
+  <div class="fields">
+    <input id="export-name" type="text" maxlength="80" placeholder="Set name" aria-label="Set name">
+    <input id="export-author" type="text" maxlength="60" placeholder="Your name" aria-label="Your name">
+    <textarea id="export-description" maxlength="500" rows="2" placeholder="Description" aria-label="Description"></textarea>
+  </div>
+  <label class="check-all"><input id="export-all" type="checkbox" checked> All</label>
+  <ul class="picks" id="export-items"></ul>
+  <div class="foot">
+    <button class="btn ghost" id="export-cancel" type="button">Cancel</button>
+    <button class="btn ghost" id="export-md" type="button">Markdown</button>
+    <button class="btn ghost" id="export-save" type="button">Save file</button>
+    <button class="btn" id="export-share" type="button">Share to hub</button>
+  </div>
+</dialog>
+
+<dialog class="sheet small" id="confirm-dialog" aria-labelledby="confirm-title">
+  <h2 id="confirm-title"></h2>
+  <div class="foot">
+    <button class="btn ghost" id="confirm-no" type="button">Cancel</button>
+    <button class="btn danger-fill" id="confirm-yes" type="button"></button>
+  </div>
+</dialog>
+
+<script src="js/shared.js"></script>
+<script src="js/sets.js"></script>
+<script src="js/hub-config.js"></script>
+<script src="js/hub.js"></script>
+<script src="js/list.js"></script>
+<script src="js/options.js"></script>
+</body>
+</html>
